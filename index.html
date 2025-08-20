@@ -5,110 +5,57 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Renitte's Study Planner</title>
 
-  <!-- PWA manifest -->
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#4cafef">
 
-  <!-- iOS support -->
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
   <style>
-    body {
-      margin: 0;
-      font-family: Arial, sans-serif;
-      background: #1e1e2f;
-      color: white;
-    }
+    body { margin:0; font-family:Arial,sans-serif; background:#1e1e2f; color:white; }
+    nav { position:fixed; top:0; left:0; right:0; height:60px; background:#4cafef; display:flex; align-items:center; justify-content:center; font-size:20px; font-weight:bold; color:white; z-index:1000; }
+    .container { margin-top:80px; padding:20px; text-align:center; }
+    input, button { padding:8px; margin:5px; border-radius:6px; border:none; font-size:14px; }
+    button { background:#4cafef; color:white; cursor:pointer; }
+    button:hover { background:#379ad4; }
+    .alarm-list { margin-top:20px; }
+    .alarm-item { background:#2a2a40; padding:10px; margin:8px auto; border-radius:8px; max-width:500px; }
+    .alarm-item strong { color:#4cafef; }
+    #ringingOverlay { position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.9); display:none; align-items:center; justify-content:center; flex-direction:column; color:white; z-index:2000; }
+    #stopBtn { padding:15px 25px; font-size:20px; margin-top:20px; background:red; color:white; border:none; border-radius:8px; cursor:pointer; }
 
-    /* Fixed navbar */
-    nav {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 60px;
-      background: #4cafef;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 20px;
-      font-weight: bold;
-      color: white;
-      z-index: 1000;
-    }
-
-    .container {
-      margin-top: 80px;
-      padding: 20px;
-      text-align: center;
-    }
-
-    input, button {
-      padding: 8px;
-      margin: 5px;
-      border-radius: 6px;
-      border: none;
-      font-size: 14px;
-    }
-
-    button {
-      background: #4cafef;
-      color: white;
-      cursor: pointer;
-    }
-
-    button:hover {
-      background: #379ad4;
-    }
-
-    .alarm-list {
-      margin-top: 20px;
-    }
-
-    .alarm-item {
-      background: #2a2a40;
-      padding: 10px;
-      margin: 8px auto;
-      border-radius: 8px;
-      max-width: 500px;
-    }
-
-    .alarm-item strong {
-      color: #4cafef;
-    }
-
-    /* Ringing overlay */
-    #ringingOverlay {
-      position: fixed;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0,0,0,0.9);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      flex-direction: column;
-      color: white;
-      z-index: 2000;
-    }
-
-    #stopBtn {
-      padding: 15px 25px;
-      font-size: 20px;
-      margin-top: 20px;
-      background: red;
-      color: white;
-      border: none;
-      border-radius: 8px;
-      cursor: pointer;
-    }
+    /* Timetable */
+    .table-wrapper { overflow-x:auto; margin-bottom:20px; }
+    table { border-collapse:collapse; margin:auto; width:100%; max-width:900px; background:#2a2a40; border-radius:8px; overflow:hidden; }
+    th, td { border:1px solid #444; padding:8px; text-align:center; }
+    th { background:#4cafef; }
+    td input { width:100%; border:none; background:transparent; color:white; text-align:center; }
   </style>
 </head>
 <body>
-  <!-- Fixed Nav -->
   <nav>Renitte's Study Planner</nav>
-
   <div class="container">
+
+    <!-- Weekly Timetable -->
+    <section id="timetableSection">
+      <h2>Weekly Timetable</h2>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Sunday</th><th>Monday</th><th>Tuesday</th>
+              <th>Wednesday</th><th>Thursday</th><th>Friday</th>
+              <th>Saturday</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+      <button onclick="addRow()">➕ Add Row</button>
+    </section>
+
+    <!-- Alarm Section -->
     <h1>Add New Tasks</h1>
     <input type="time" id="alarmTime">
     <input type="text" id="alarmName" placeholder="Alarm Name (optional)">
@@ -132,115 +79,130 @@
     let alarms = [];
     let currentAudio = null;
     let autoStopTimeout = null;
+    let timetable = [];
+    let wakeLock = null;
 
-    // Convert 24h (HH:MM) to 12h AM/PM format
+    // Wake Lock to keep timers alive in background
+    async function requestWakeLock() {
+      try {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => console.log('Wake Lock released'));
+        console.log('✅ Wake Lock enabled');
+      } catch(err) {
+        console.error('Wake Lock error:', err);
+      }
+    }
+
+    // Notifications permission
+    if(Notification.permission !== "granted") Notification.requestPermission();
+
+    // Convert 24h to 12h
     function formatAMPM(time24) {
-      let [h, m] = time24.split(":").map(Number);
+      let [h,m] = time24.split(":").map(Number);
       let ampm = h >= 12 ? "PM" : "AM";
-      h = h % 12;
-      h = h ? h : 12; // 0 → 12
+      h = h%12; h = h? h:12;
       return `${h}:${m.toString().padStart(2,"0")} ${ampm}`;
     }
 
-    // Load saved alarms
+    // Load saved data
     window.onload = function() {
+      requestWakeLock();
+
       let saved = localStorage.getItem("alarms");
-      if (saved) {
-        alarms = JSON.parse(saved);
-        renderAlarms();
-      }
+      if(saved){ alarms = JSON.parse(saved); renderAlarms(); }
+
+      let savedTable = localStorage.getItem("timetable");
+      if(savedTable){ timetable = JSON.parse(savedTable); renderTable(); }
     };
 
-    function saveAlarms() {
-      localStorage.setItem("alarms", JSON.stringify(alarms));
+    /* ---------------- TIMETABLE ---------------- */
+    function saveTable() { localStorage.setItem("timetable", JSON.stringify(timetable)); }
+    function addRow(){ timetable.push(["","","","","","",""]); saveTable(); renderTable(); }
+    function updateCell(r,c,v){ timetable[r][c]=v; saveTable(); }
+    function removeRow(i){ timetable.splice(i,1); saveTable(); renderTable(); }
+    function renderTable(){
+      let body = document.getElementById("table-body"); body.innerHTML="";
+      timetable.forEach((row,rIndex)=>{
+        let tr=document.createElement("tr");
+        row.forEach((cell,cIndex)=>{
+          let td=document.createElement("td");
+          td.innerHTML=`<input value="${cell}" oninput="updateCell(${rIndex},${cIndex},this.value)">`;
+          tr.appendChild(td);
+        });
+        let actionTd=document.createElement("td");
+        actionTd.innerHTML=`<button onclick="removeRow(${rIndex})">❌</button>`;
+        tr.appendChild(actionTd);
+        body.appendChild(tr);
+      });
     }
 
-    function addAlarm() {
+    /* ---------------- ALARMS ---------------- */
+    function saveAlarms(){ localStorage.setItem("alarms", JSON.stringify(alarms)); }
+
+    function addAlarm(){
       let time = document.getElementById("alarmTime").value;
-      if (!time) {
-        alert("Please select a time!");
-        return;
-      }
+      if(!time){ alert("Please select a time!"); return; }
       let name = document.getElementById("alarmName").value || "Unnamed Alarm";
       let soundFile = document.getElementById("alarmSound").files[0];
-
       let sound = soundFile ? URL.createObjectURL(soundFile) : null;
-
-      alarms.push({ time, name, sound, active: true });
-      saveAlarms();
-      renderAlarms();
+      alarms.push({time,name,sound,active:true});
+      saveAlarms(); renderAlarms();
     }
 
-    function renderAlarms() {
-      let list = document.getElementById("alarmList");
-      list.innerHTML = "";
-
-      alarms.forEach((alarm, index) => {
-        let div = document.createElement("div");
-        div.className = "alarm-item";
-        div.innerHTML = `
-          <strong>${alarm.name}</strong> at ${formatAMPM(alarm.time)} 
-          <button onclick="removeAlarm(${index})">❌ Remove</button>
-        `;
+    function renderAlarms(){
+      let list = document.getElementById("alarmList"); list.innerHTML="";
+      alarms.forEach((alarm,index)=>{
+        let div=document.createElement("div");
+        div.className="alarm-item";
+        div.innerHTML=`<strong>${alarm.name}</strong> at ${formatAMPM(alarm.time)}
+        <button onclick="removeAlarm(${index})">❌ Remove</button>`;
         list.appendChild(div);
       });
     }
 
-    function removeAlarm(index) {
-      alarms.splice(index, 1);
-      saveAlarms();
-      renderAlarms();
-    }
+    function removeAlarm(index){ alarms.splice(index,1); saveAlarms(); renderAlarms(); }
 
-    function checkAlarms() {
-      const now = new Date();
-      const current = now.getHours().toString().padStart(2, "0") + ":" +
-                      now.getMinutes().toString().padStart(2, "0");
-
-      alarms.forEach(alarm => {
-        if (alarm.active && alarm.time === current) {
+    function checkAlarms(){
+      const now=new Date();
+      const current = now.getHours().toString().padStart(2,"0") + ":" +
+                      now.getMinutes().toString().padStart(2,"0");
+      alarms.forEach(alarm=>{
+        if(alarm.active && alarm.time===current){
           playAlarm(alarm);
-          alarm.active = false; // prevent repeating same minute
-          saveAlarms();
+          alarm.active=false; saveAlarms();
         }
       });
     }
 
-    function playAlarm(alarm) {
-      // Pick audio
+    function playAlarm(alarm){
       currentAudio = new Audio(alarm.sound || document.getElementById("defaultSound").src);
       currentAudio.loop = true;
       currentAudio.play();
 
-      // Show overlay
-      document.getElementById("ringingText").innerText = "⏰ " + alarm.name + " (" + formatAMPM(alarm.time) + ")";
+      document.getElementById("ringingText").innerText =
+        "⏰ " + alarm.name + " (" + formatAMPM(alarm.time) + ")";
       document.getElementById("ringingOverlay").style.display = "flex";
 
-      // Auto stop after 5 minutes (300000 ms)
-      autoStopTimeout = setTimeout(stopAlarm, 300000);
+      // System notification
+      if(Notification.permission==="granted"){
+        new Notification("⏰ Alarm: "+alarm.name,{body:"It's time! "+formatAMPM(alarm.time), icon:"icons/icon-192.png"});
+      }
+
+      autoStopTimeout = setTimeout(stopAlarm,300000);
     }
 
-    function stopAlarm() {
-      if (currentAudio) {
-        currentAudio.pause();
-        currentAudio = null;
-      }
-      document.getElementById("ringingOverlay").style.display = "none";
-
-      // Clear auto-stop timer if user pressed stop manually
-      if (autoStopTimeout) {
-        clearTimeout(autoStopTimeout);
-        autoStopTimeout = null;
-      }
+    function stopAlarm(){
+      if(currentAudio){ currentAudio.pause(); currentAudio=null; }
+      document.getElementById("ringingOverlay").style.display="none";
+      if(autoStopTimeout){ clearTimeout(autoStopTimeout); autoStopTimeout=null; }
     }
 
-    setInterval(checkAlarms, 1000);
+    setInterval(checkAlarms,1000);
 
-    // Register Service Worker
-    if ("serviceWorker" in navigator) {
+    if("serviceWorker" in navigator){
       navigator.serviceWorker.register("sw.js")
-        .then(() => console.log("✅ Service Worker Registered"))
-        .catch(err => console.error("SW registration failed:", err));
+        .then(()=>console.log("✅ Service Worker Registered"))
+        .catch(err=>console.error("SW registration failed:",err));
     }
   </script>
 </body>
